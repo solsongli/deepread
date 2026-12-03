@@ -5,13 +5,14 @@
   function engine() {
     if (!rendering) {
       const scope = {};
-      for (const file of ["uax14-data.js", "linebreak.js", "rects.js"])
+      for (const file of ["uax14-data.js", "linebreak.js", "rects.js", "fill-policy.js", "widen-policy.js"])
         Services.scriptloader.loadSubScript(`${DeepRead.rootURI}content/lib/retainpdf/rendering/${file}`, scope);
       rendering = scope.RetainPdfRendering;
     }
     return rendering;
   }
   const h = (doc, tag) => doc.createElementNS("http://www.w3.org/1999/xhtml", tag);
+  const titleWords = typeof Intl.Segmenter === "function" ? new Intl.Segmenter("zh", { granularity: "word" }) : null;
 
   function collect(node, runs, style) {
     if (node.nodeType === 3) {
@@ -47,6 +48,7 @@
     while (runs.length && !runs.at(-1).text.trim()) runs.pop();
     if (runs.length) runs.at(-1).text = runs.at(-1).text.trimEnd();
     const engineText = engine().TextLinebreak;
+    const chinese = /^zh(?:-|$)/iu.test(unit.language || "");
     const ctx = h(doc, "canvas").getContext("2d"),
       segments = [],
       textChunks = [];
@@ -55,6 +57,9 @@
     // The engine shapes one text chunk between each pair of inline objects.
     // UTF-16 offsets remain valid across run boundaries and surrogate pairs.
     for (const r of runs) {
+      if (chinese && !r.node && !r.mono) r.text = r.text
+        .replace(/([图圖表式第])[ \u2009]+(?=[0-9(（])/gu,"$1\u00a0")
+        .replace(/([0-9])[ \u2009]+(?=(?:Hz|kHz|MHz|GHz|mm|cm|km|kg|ms|K|°C)\b)/gu,"$1\u00a0");
       r.start = index;
       index += r.text.length;
       r.end = index;
@@ -82,16 +87,12 @@
       ascender: 0.82,
       descender: 0.18,
       shape: () => textChunks[chunk++]
-    });
+    }, {rules:chinese ? "cjk" : "typst"});
     return { runs, prepared };
   }
 
-  function makeLine(doc, runs, start, end, copyAtoms = false) {
-    const line = h(doc, "div");
-    line.className = "dr-parallel-line";
-    const ink = h(doc, "span");
-    ink.className = "dr-parallel-line-ink";
-    line.append(ink);
+  function lineContent(ink, runs, start, end, copyAtoms) {
+    const doc = ink.ownerDocument;
     for (const r of runs) {
       if (r.end <= start) continue;
       if (r.start >= end) break;
@@ -130,18 +131,52 @@
       }
       ink.append(part);
     }
+  }
+
+  function makeLine(doc, runs, start, end, copyAtoms = false, sentences = null) {
+    const line = h(doc, "div");
+    line.className = "dr-parallel-line";
+    const ink = h(doc, "span");
+    ink.className = "dr-parallel-line-ink";
+    line.append(ink);
+    let cursor = start;
+    for (const [index, sentence] of (sentences || []).entries()) {
+      const from = Math.max(start, sentence.start), to = Math.min(end, sentence.end);
+      if (from >= to) continue;
+      if (cursor < from) lineContent(ink, runs, cursor, from, copyAtoms);
+      const part = h(doc, "span");
+      part.dataset.parallelSentence = String(index);
+      lineContent(part, runs, from, to, copyAtoms);
+      ink.append(part);
+      cursor = to;
+    }
+    if (cursor < end) lineContent(ink, runs, cursor, end, copyAtoms);
     return line;
   }
 
-  function justifyChinese(content, width, firstInset, nextInset, continues) {
+  function wordBreaks(prepared, breaker, lead) {
+    const inside = new Set();
+    for (const { index, segment, isWordLike } of titleWords.segment(prepared.text)) {
+      if (!isWordLike || !/\p{Script=Han}/u.test(segment)) continue;
+      for (let i = 1; i < segment.length; i++) inside.add(index + i);
+    }
+    const breaks = breaker.breakOpportunities(prepared.text, lead, prepared.rules)
+      .filter(point => point.mandatory || !inside.has(point.position));
+    const breakSets = lead ? [null, breaks] : [breaks, null];
+    return { prepared: { ...prepared, breakSets }, inside };
+  }
+
+  function justifyChinese(content, width, firstInset, nextInset, continues, size, gaps) {
     const rows = Array.from(content.children);
     for (const [i, row] of rows.entries()) {
       const last = i === rows.length - 1;
       if (last && !continues) break;
       const ink = row.firstChild,
         room = width - (i ? nextInset : firstInset);
-      // Keep genuinely short tails and unbreakable math/identifiers natural.
-      if (room <= 0 || ink.offsetWidth > room + 0.6 || ink.offsetWidth < room * 0.77) continue;
+      // The actual DOM widths include links and reused mathematical glyphs.
+      // A sparse line stays ragged when justification would over-stretch it.
+      const slack = room - ink.offsetWidth;
+      if (slack <= 0 || slack > gaps[i] * size * .09) continue;
       // The zero-width baseline probe is an inline object. If it participates
       // in justification, Gecko puts a gap before the very first Chinese glyph.
       const text = h(content.ownerDocument, "span");
@@ -333,11 +368,15 @@
     }
     const material = simple ? preparedRuns(doc, fragment, unit, style) : null;
     if (!simple) content.append(fragment);
+    const sentences = material && continuationInset === null
+      ? DeepRead.ParallelSentences.translated(unit, material.prepared.text) : null;
     const cjkBody =
       !unit.title && !unit.caption && /\p{Script=Han}/u.test(material?.prepared.text || content.textContent);
     const chinese = /^zh(?:-|$)/iu.test(box.lang) && /\p{Script=Han}/u.test(material?.prepared.text || content.textContent);
     const justify = !unit.centered && unit.justified && chinese &&
       (!type || ["body","list","figureCaption","tableCaption","algorithmCaption"].includes(type.role));
+    const titleBreaks = titleWords && chinese && unit.title && material
+      ? wordBreaks(material.prepared, api.TextLinebreak, firstInset > 0 || nextInset > 0) : null;
     const owner = unit.context?.findIndex(text=>text.trim()===unit.source.trim()) ?? -1;
     const continues = justify && (unit.after || (owner>=0 && owner+1<unit.context.length)) &&
       Math.abs(unit.rects.at(-1)[2]-unit.columnRight)<=unit.size*.3;
@@ -370,19 +409,38 @@
         return !dimensions.wide && natural<=height+.5;
       }
 
-      let measureWidth = width, rows = [], excess = 0;
+      let measureWidth = width, rows = [], gaps = [], excess = 0;
+      const options = { indent: firstInset, hang: nextInset,
+        ...(justify && type?.role === "body" ? { balance: { trigger: .08 } } : {}) };
       for (let pass = 0; pass < (type ? 8 : 4); pass++) {
         // Break at the printable width using the translated glyph advances.
         // The source provides the frame, while the translation determines the row count.
-        const { lines } = api.TextLinebreak.layout(material.prepared, size, measureWidth, {
-          indent: firstInset, hang: nextInset
-        });
-        rows = lines
-          .filter((l) => l.end > l.start)
+        let { lines } = api.TextLinebreak.layout(material.prepared, size, measureWidth, options);
+        let usedWidth = measureWidth;
+        // Keep the two-line title silhouette when the Chinese title almost
+        // fills the frame. Leave enough on the second line to read as a phrase.
+        if (chinese && type?.role === "documentTitle" && unit.printedTitleSize && unit.centered &&
+            sourceLines === 2 && lines.length === 1 && lines[0].width >= width * .8 &&
+            lines[0].width >= size * 13) {
+          const narrower = lines[0].width - size * 2.75;
+          const wrapped = api.TextLinebreak.layout(material.prepared, size, narrower, options);
+          if (wrapped.lines.length === 2) {
+            lines = wrapped.lines;
+            usedWidth = narrower;
+          }
+        }
+        if (titleBreaks && lines.some(line => titleBreaks.inside.has(line.end))) {
+          const preferred = api.TextLinebreak.layout(titleBreaks.prepared, size, usedWidth, options).lines;
+          if (preferred.length === lines.length && preferred.every((line, i) =>
+            line.width + (i ? nextInset : 0) <= usedWidth + .5)) lines = preferred;
+        }
+        const printable = lines.filter(line => line.end > line.start);
+        if (justify) gaps = printable.map(({ start, end }) => api.TextLinebreak.justifiableGaps(material.prepared, start, end));
+        rows = printable
           .map((range, i) => {
             let end = range.end;
             while (end > range.start && /\s/u.test(material.prepared.text[end - 1])) end--;
-            const row = makeLine(doc, material.runs, range.start, end);
+            const row = makeLine(doc, material.runs, range.start, end, false, sentences);
             const ink = row.firstChild;
             const startsReference = type?.role === "reference" &&
               material.prepared.text[range.start - 1] === api.TextLinebreak.LINE_SEPARATOR;
@@ -422,7 +480,7 @@
       let step = requestedStep;
       if (!type) for (let i = 1; i < extents.length; i++) step = Math.max(step, extents[i - 1].below + extents[i].above);
       const occupied = first + Math.max(0, rows.length - 1) * step + last;
-      if (justify) justifyChinese(content,width,firstInset,nextInset,continues);
+      if (justify) justifyChinese(content, width, firstInset, nextInset, continues, size, gaps);
       const baselines = rows.map((row) => {
         const ink = row.firstChild,
           probe = ink.firstChild;
@@ -475,10 +533,13 @@
           }
         }
       } : null;
+      const naturalWidth = sourceLines === 1 && material && ["heading", "subheading"].includes(type.role)
+        ? api.TextLinebreak.layout(material.prepared,type.size,Infinity,{indent:firstInset}).lines[0]?.width
+        : undefined;
       const rewrap=(newWidth, step=type.step)=>{
         width=newWidth;box.style.width=width+"px";
         paint(type.size,step);
-        return {...dimensions,rewrap,prose};
+        return {...dimensions,rewrap,prose,naturalWidth};
       };
       return rewrap(width);
     }

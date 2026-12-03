@@ -173,6 +173,7 @@
     for (const [index, item] of items.entries()) {
       const s = typeof item.text === "string" ? item.text.trim() : "";
       const heading = bibliographyHeading.test(s);
+      const reference = item.type === "ref_text" || (item.type === "list" && item.sub_type === "ref_text");
       // Some small-cap REFERENCES headings disappear in the PDF text layer.
       // Two consecutive IEEE entries with initials and a publication year
       // distinguish the bibliography from an in-text numeric citation.
@@ -196,11 +197,11 @@
         references = true;
       } else if (
         references &&
-        item.type !== "ref_text" && !/^\[\d+\]/u.test(s) &&
+        !reference && !/^\[\d+\]/u.test(s) &&
         (item.text_level || item.type === "title" || /^(?:appendix|appendices|supplementary material)\b/iu.test(s))
       )
         references = false;
-      if ((references && ["text", "title", "list", "ref_text"].includes(item.type)) || item.type === "ref_text") {
+      if (reference || (references && ["text", "title", "list"].includes(item.type))) {
         if (!heading && item.id != null) ids.add(item.id);
         for (const part of item.physicalParts?.length ? item.physicalParts : [item]) {
           if (!part.bbox) continue;
@@ -328,6 +329,8 @@
     const base = profile.base / userUnit;
     for (const u of units) {
       u.typeRole = role(u, { base }, refs);
+      if (u.typeRole === "documentTitle" && u.matched && u.size >= base)
+        u.printedTitleSize = quarter(u.size * userUnit);
       if (
         view &&
         u.typeRole === "body" &&
@@ -487,9 +490,11 @@
     if (!heading && !style.role.endsWith("Caption")) return style;
     const family = unit.fontFamily || style.family;
     const italic = !!(heading && unit.allItalic);
-    if (family === style.family && !italic) return style;
+    const size = style.role === "documentTitle" && unit.printedTitleSize < style.size * .93
+      ? unit.printedTitleSize : style.size;
+    if (family === style.family && !italic && size === style.size) return style;
     const weight = family === "sans" && style.weight === 550 ? 500 : style.weight;
-    return { ...style, family, italic, weight };
+    return { ...style, size, step:quarter(style.step * size / style.size), family, italic, weight };
   }
 
   // Match native table cells and diagram labels to their measured face.

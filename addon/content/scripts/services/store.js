@@ -198,7 +198,7 @@ DeepRead.Store = {
     return state;
   },
 
-  async mergeComparisonTranslations(key, fingerprint, slot, accepted, previous) {
+  async mergeComparisonTranslations(key, fingerprint, slot, accepted, previous, { review = false } = {}) {
     let merged = null;
     const write = async () => {
       const existing = fingerprint ? await this.comparisonData(key, fingerprint, slot) : previous;
@@ -206,7 +206,13 @@ DeepRead.Store = {
       // A late reply in another reader must not repopulate a restarted page.
       if (existing?.generation !== generation) return;
       const byFrame = new Map((existing?.translations ?? existing ?? []).map(row => [row.identity, row]));
-      for (const row of accepted) byFrame.set(row.identity, row);
+      if (review) {
+        const displayed = new Map((previous?.translations ?? previous ?? []).map(row => [row.identity,row]));
+        if (accepted.some(row => JSON.stringify(byFrame.get(row.identity)) !== JSON.stringify(displayed.get(row.identity)))) return;
+      }
+      for (const row of accepted) {
+        if (review || !byFrame.get(row.identity)?.manual) byFrame.set(row.identity, row);
+      }
       const translations = [...byFrame.values()];
       merged = generation ? { generation, translations } : translations;
       await this.saveComparisonData(key, fingerprint, slot, merged);

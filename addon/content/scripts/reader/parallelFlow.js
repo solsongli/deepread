@@ -117,7 +117,7 @@
         (heading(e) && e.metrics.lines.length === 1 && !e.unit.centered)));
     for (const entry of eligible.sort((a,b) => source(a).top - source(b).top)) {
       const rect = source(entry);
-      const group = groups.findLast(run => {
+      const group = !entry.equationLead && groups.findLast(run => {
         const prev = run.at(-1), previous = source(prev), gap = rect.top - bottom(previous);
         const listIndent = prev.style.role === "list" || entry.style.role === "list";
         const column = run.find(e => !heading(e));
@@ -132,7 +132,11 @@
     for (const run of groups) {
       // Keep a lone title with the section that follows it.
       if (heading(run.at(-1))) run.pop();
-      if (!run.length || (run.length === 1 && (!run[0].overflow || run[0].metrics.lines.length < 4))) continue;
+      if (!run.length) continue;
+      const single = run.length === 1;
+      const fill = single && !run[0].overflow;
+      if (single && (run[0].metrics.lines.length < 4 || (fill && (run[0].style.role !== "body" ||
+          !/^zh(?:-|$)/iu.test(page.language) || run[0].unit.typewriterBody)))) continue;
       const first=run[0], last=run.at(-1), body=run.find(e=>!heading(e));
       if (!body) continue;
       const start = first.anchorTop + first.metrics.lines[0].top;
@@ -195,9 +199,21 @@
       // from displacing intervening headings; the normal em limit still
       // applies when the original type is already larger.
       const ordinaryLimit = body.style.size * 1.48;
-      const maximumStep = lendsSpace ? ordinaryLimit : paired
+      let maximumStep = lendsSpace ? ordinaryLimit : paired
         ? Math.min(body.style.size * 1.65, Math.max(16, ordinaryLimit))
         : ordinaryLimit;
+      if (fill) {
+        const policy = DeepRead.ParallelTypeset.engine().FitModelParts.fillPolicy;
+        const sourceInk = body.unit.rects.reduce((total,r) => total + r[2]-r[0],0);
+        const translatedInk = body.metrics.lines.reduce((total,line) => total + line.width,0);
+        // Keep the document's body size and reserve room underneath the ink.
+        const size = body.style.size;
+        const plan = policy.plan([{page:page.index,rho:translatedInk/sourceInk,weight:sourceInk,
+          fill:body.metrics.inkHeight/room}], {baseRatio:minimumStep/size,
+          params:{...policy.DEFAULTS,fontShare:0,lineRatioMax:Math.max(minimumStep/size,1.5)}});
+        if (!plan) continue;
+        maximumStep = Math.min(plan.book.lineRatio*size,(room-glyphHeight-size*.5)/intervals);
+      }
       const step = Math.max(minimumStep, Math.min(maximumStep, (room-glyphHeight-desired)/intervals));
       // If the Chinese copy needs another line, tighten gaps only to their
       // document rhythm. Oversized groups fall back to the collision-safe frames.
@@ -496,9 +512,17 @@
           .sort((a, b) => Math.abs(a.top - bottom(frame)) - Math.abs(b.top - bottom(frame)))[0];
       }
       if (!column) continue;
-      const room = e.unit.centered
+      let room = e.unit.centered
         ? Math.min(frame.left - column.left, right(column) - right(frame))
         : right(column) - right(frame);
+      if (!e.unit.centered && !e.angle && e.metrics.naturalWidth > frame.width) {
+        const bounds = r => ({...r,right:right(r),bottom:bottom(r)});
+        const policy = DeepRead.ParallelTypeset.engine().FitModelParts.widenPolicy;
+        const edge = policy.widenedRight({box:bounds(frame),need:e.metrics.naturalWidth,
+          neighbours:[bounds(column)],others:entries.filter(o => o !== e).map(o => bounds(o.occupied)),pageWidth:page.width});
+        if (edge !== null && edge - frame.left >= e.metrics.naturalWidth + .5)
+          room = Math.min(room,edge-right(frame));
+      }
       if (room < 1) continue;
       const strips = [{ ...frame, left: right(frame), width: room }];
       if (e.unit.centered) strips.push({ ...frame, left: frame.left - room, width: room });
@@ -596,9 +620,15 @@
           : original;
       }
       e.height = availableAt(preferred);
+      // Keep the last paragraph that introduces a printed equation near
+      // the equation when its translation fits at the original anchor.
+      e.equationLead = angle === 0 && e.style.role === "body" && e.unit.matched &&
+        /^zh(?:-|$)/iu.test(page.language) && /[:：]\s*$/u.test(e.unit.source) &&
+        !metrics.wide && e.height >= metrics.inkHeight - .45 && page.equations?.some(r =>
+          across(r) && r.top >= bottom(frame) - base * .2 && r.top <= bottom(frame) + base * 1.3);
       // Tighten the gap between consecutive paragraphs in the same column
       // when shorter translations leave a hole in the printed text.
-      if (["body", "reference"].includes(e.style.role) && e.unit.matched) {
+      if (!e.equationLead && ["body", "reference"].includes(e.style.role) && e.unit.matched) {
         const previous = placed.findLast(other => {
           const gap = frame.top - bottom(other.frame);
           return other.style.role === e.style.role && other.unit.matched && !other.overflow && other.angle === angle &&

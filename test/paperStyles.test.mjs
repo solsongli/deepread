@@ -24,6 +24,11 @@ const source = [
 const structure = S.documentStructure(source);
 const role = (s, props = {}) => S.role({ source: s, role: "text", size: 10, ...props }, profile, structure);
 assert.equal(role("Learning with examples", { owner: 0, title: true }), "documentTitle");
+const printedTitle = { owner: 0, title: true, source: "Learning with examples", matched: true, size: 14.35 };
+S.classify([printedTitle],profile,structure,[0,0,612,792]);
+assert.equal(S.styleFor(printedTitle,profile).size,14.25);
+assert.equal(S.styleFor(printedTitle,profile).step,16.75);
+assert.equal(S.styleFor({...printedTitle,printedTitleSize:undefined},profile).size,style.documentTitle.size);
 assert.equal(role("Experimental design", { title: true, headingLevel: 3, size: 10.5 }), "subheading");
 assert.equal(role("2 Data", { title: true, headingLevel: 2 }), "heading");
 assert.equal(role("B.4 Preparation", { title: true }), "subheading");
@@ -79,6 +84,12 @@ const refs = S.documentStructure([
 assert.equal(refs.referenceBoxes.get(0).length, 2);
 assert.equal(refs.referenceBoxes.get(1).length, 1);
 assert.equal(refs.referenceBoxes.get(2).length, 1);
+const groupedRefs = S.documentStructure([
+  {id:8,page_idx:3,type:"list",sub_type:"ref_text",list_items:["A. Researcher (2019) A method."],bbox:rect},
+  {id:9,page_idx:3,type:"text",text_level:2,text:"Appendix A",bbox:[100,720,460,760]}
+]);
+assert.ok(groupedRefs.references.has(8));
+assert.equal(groupedRefs.referenceBoxes.get(3).length,1);
 const lostHeading = S.documentStructure([
   {id:1,page_idx:4,type:"text",text:"Above the references, this remains ordinary prose.",bbox:[50,30,440,150]},
   {id:2,page_idx:4,type:"text",text:"[1] B. Smith and J. Hu, “Robot learning,” 2023.",bbox:[50,160,440,235]},
@@ -261,6 +272,13 @@ const space = (a,b) => b.top-a.top-a.height;
 assert.ok(Math.abs(space(column[0],column[1])-space(column[1],column[2]))<.01);
 assert.ok(Math.abs(column.at(-1).top+column.at(-1).height-214)<.01);
 assert.equal(column[0].metrics.step,column[2].metrics.step);
+const formulaIntro = translatedBody(127,53,3);
+formulaIntro.unit.source = "The resulting distance is computed as follows:";
+F.arrange([translatedBody(50,70,2),formulaIntro],{
+  ...page,language:"zh",equations:[geometry(185,50,95,22)]
+},()=>false);
+assert.equal(formulaIntro.top,127,"the introduction to a printed equation keeps its own baseline");
+assert.equal(formulaIntro.overflow,false);
 function sectionWithShortCopy() {
   const intro=translatedBody(40,94,4);
   const heading=translatedBody(157,13,1);

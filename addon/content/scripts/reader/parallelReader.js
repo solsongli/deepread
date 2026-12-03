@@ -49,6 +49,22 @@
       this.session = session;
     }
 
+    get translationScope() {
+      return this.session.userState.translationScope || { figures: true, tables: true };
+    }
+
+    async setTranslationScope(scope) {
+      const before = this.translationScope;
+      if (before.figures === scope.figures && before.tables === scope.tables) return;
+      this.session.userState.translationScope = scope;
+      this.session._saveUserStateSoon();
+      const native = this.native;
+      if (!native?.ready) return;
+      native.clearPages();
+      await this.showPage(native.active ?? this.pageIndex, null, true);
+      native.schedule();
+    }
+
     async open(trigger) {
       if (this.root) {
         this.close();
@@ -83,6 +99,21 @@
       this.status.setAttribute("role", "status");
       this.status.addEventListener("pointerenter", () => { this.status.title = this.status.textContent; });
       bar.append(this.status);
+      this.viewMode = h(doc, "select", "dr-parallel-mode");
+      this.viewMode.setAttribute("aria-label", tr("阅读视图", "Reading view"));
+      for (const [mode, label] of [
+        ["original", tr("原文", "Original")],
+        ["translated", tr("译文", "Translation")],
+        ["parallel", tr("对照", "Comparison")]
+      ]) {
+        const option = h(doc, "option", "", label);
+        option.value = mode;
+        this.viewMode.append(option);
+      }
+      this.viewMode.value = "parallel";
+      this.viewMode.disabled = true;
+      this.viewMode.addEventListener("change", () => this.native?.setMode(this.viewMode.value));
+      bar.append(this.viewMode);
       this.translateButton = button(bar, "dr-parallel-translate", tr("翻译本页", "Translate page"), () =>
         this.translatePage()
       );
@@ -111,6 +142,7 @@
       for (const [value, label] of [
         ["", tr("页码与导出…", "Pages and export…")],
         ["options", tr("选页、版式与入库…", "Page range, layout and library…")],
+        ["review", tr("校译与术语表…", "Revise translations and terms…")],
         ["page", tr("本页译文", "Current translated page")],
         ["all", tr("全文译文", "Translated document")],
         ["dual-page", tr("本页双语对照", "Bilingual page")],
@@ -125,6 +157,7 @@
         const scope = this.exportControl.value;
         this.exportControl.value = "";
         if (scope === "options") DeepRead.TranslationOptions.open(this);
+        else if (scope === "review") DeepRead.TranslationReview.open(this);
         else if (scope)
           this.savePDF(scope).catch((err) => {
             if (this.root) this.status.textContent = DeepRead.util.formatError(err);
@@ -147,8 +180,10 @@
         await sheet;
         if(this.native!==native)return;
         await native.open();
-        if (this.root && this.native === native)
+        if (this.root && this.native === native) {
+          this.viewMode.disabled = false;
           await this.showPage(native.active ?? app.pdfViewer.currentPageNumber - 1, null, true);
+        }
       } catch (error) {
         if (this.native === native) this.close();
         throw error;
@@ -159,6 +194,7 @@
       if (!this.root) return;
       this.optionsDialog?.close();
       this.passageDialog?.close();
+      this.reviewDialog?.close();
       this.book?.abort();
       this.book = null;
       this.exportJob?.abort();
@@ -390,11 +426,13 @@
         page.partial = (await this.partialLayouts(page)).get(index);
         if (token.signal.aborted) return;
       }
+      const { figures, tables } = this.translationScope;
       [page.saved, page.styleProfile] = await Promise.all([
         DeepRead.Store.comparisonData(this.session.key, page.fingerprint, slotFor(index, page.language)),
         DeepRead.PaperStyles.resolve(this.session),
         DeepRead.PaperType.ready(surface.doc, page.language),
-        DeepRead.FigureOCR.discover(this, page)
+        figures ? DeepRead.FigureOCR.discover(this, page)
+          : tables ? DeepRead.FigureOCR.restoreCached(this, page) : null
       ]);
       if (token.signal.aborted) return;
       this.prepareUnits(page);
@@ -467,6 +505,7 @@
       const usePartial = page.partial && !s.data?.contentList?.length && (!source?.length || this.parsed?.legacy || this.parsed?.fallback);
       if (usePartial) source = page.partial.items;
       let paragraphs = (s.data?.hierarchicalData?.find((p) => p.pageIndex === page.index)?.paragraphs || []).map((p) => ({ ...p, pageIndex: page.index }));
+      const { figures, tables } = this.translationScope;
       let items = [];
       if (source?.length) items = DeepRead.ParallelVisual.pageItems(source,page.index);
       else if (!paragraphs.length && !page.partial) items = DeepRead.TextLayerParser.buildContentList(
@@ -501,7 +540,7 @@
       page.vectorPanelRegions = items.filter(item=>item.type==="image" && item.bbox &&
         item.image_caption?.some(text=>/^Fig(?:ure)?\.?\s+\d+/iu.test(text)));
       const saved = page.saved?.translations ?? page.saved;
-      page.units = PLAN.plan({ paragraphs, items, nativeParser:nativeParser || !!printed, chars: page.chars, view: page.view, language: page.language, rasterLabels:page.rasterLabels, clippedLabels:page.clippedLabels, panelColors:page.panelColors, saved,
+      page.units = PLAN.plan({ paragraphs, items, nativeParser:nativeParser || !!printed, chars: page.chars, view: page.view, language: page.language, rasterLabels:page.rasterLabels, figureLabels:figures, clippedLabels:page.clippedLabels, panelColors:page.panelColors, saved,
         reuse: !page.saved?.generation && (!s.data?.language || s.data.language === page.language), continuationFor: (p) => s.continuationFor(p) });
       const count = page.units.filter(u=>u.layoutPart!=="runningTitle").length;
       const bibliography = (structure?.referenceBoxes.get(page.index) || [])
@@ -525,6 +564,8 @@
         page.equations=items.filter(it=>["equation","formula","interline_equation"].includes(it.type))
           .map(it=>PLAN.fromPermille(it.bbox,page.view)).filter(Boolean).map(rect=>project(rect,page.transform));
       }
+      page.units = page.units.filter(unit =>
+        (figures || unit.role !== "figure_label") && (tables || unit.role !== "table_label"));
     }
 
     async parseDocument(page, signal, force = false) {
@@ -560,14 +601,56 @@
       if (signal.aborted) return;
       if (!saved) throw new Error(tr("另一阅读窗口已重新翻译本页。", "Translation of this page restarted in another reader."));
       page.saved = saved;
+      const reviewed = (saved.translations ?? saved).filter(row => row.manual);
+      if (reviewed.length) for (const unit of changed) {
+        const record = PLAN.records([unit])[0];
+        const before = reviewed.find(row => row.identity === record?.identity);
+        if (before) PLAN.hydrate([unit],[before]);
+      }
       this.session.hasComparisonCache = !!page.fingerprint;
       if (this.page === page && this.root) this.paint();
       else this.native?.accept(page);
     }
 
+    async reviseTranslation(page, unit, value, undo = false) {
+      if (page !== this.page || !page.units.includes(unit) || !page.fingerprint || page.busy || this.book || this.exportJob)
+        throw new Error(tr("当前页已变更，请重新打开校译。", "The page changed. Reopen translation review."));
+      const revisions = [...(unit.revisions || [])];
+      const previous = undo ? revisions.pop() : {text:unit.translation,manual:!!unit.manual};
+      if (!previous) return;
+      const text = undo ? previous.text : value.trim().replace(/\s*[\r\n\u2028\u2029]+\s*/gu," ");
+      if (!undo && text === unit.translation) return;
+      const issue = DeepRead.ParallelInline.issue(unit,text);
+      if (issue) {
+        if (issue === "emphasis") throw new Error(tr("请保留原有的粗体和斜体标记。", "Keep the source bold and italic markers."));
+        if (issue === "placeholders" || issue === "placeholder_markup") throw new Error(tr(
+          "请将每个受保护的标记保留一次，并放在公式、代码和 HTML 标记之外。",
+          "Keep every protected marker once, outside math, code and HTML delimiters."
+        ));
+        throw new Error(tr("请核对译文和原文中的数字、术语及比较关系。", "Check the translation against the source values, terms and comparisons."));
+      }
+      if (!undo) revisions.push(previous);
+      const updated = {...unit,translation:text,manual:undo ? previous.manual : true,revisions,
+        termBase:unit.termBase || unit.translation};
+      page.busy = true;
+      try {
+        const saved = await DeepRead.Store.mergeComparisonTranslations(this.session.key, page.fingerprint,
+          slotFor(page.index,page.language), PLAN.records([updated]), page.saved, {review:true});
+        if (!saved) throw new Error(tr("这段译文已在另一窗口更新，请重新打开校译。", "This passage was updated in another reader. Reopen translation review."));
+        Object.assign(unit,updated);
+        page.saved = saved;
+        this.session.hasComparisonCache = true;
+      } finally {
+        page.busy = false;
+      }
+      if (this.page === page && this.root) this.paint();
+    }
+
     async translateWhileParsing(page, parse, signal, request, restricted = false) {
       // Start with a small, verified piece of the open page. The corrected
       // geometry will reuse this translation if the source contract matches.
+      const terms = DeepRead.ParallelTerms;
+      const fixed = terms.compile([],terms.userTerms(page.language));
       const visible = page.units
         .filter(
           (u) =>
@@ -577,7 +660,7 @@
             !u.caption &&
             !u.title &&
             !u.marker &&
-            u.source.length >= 100
+            u.source.length >= 100 && !terms.constrain(u,fixed)
         )
         .sort((a, b) => b.rect[3] - a.rect[3])
         .slice(0, 2);
@@ -623,9 +706,11 @@
     async paperTerms(page, signal, build = false, request = (args) => DeepRead.LLM.complete(args)) {
       const terms = DeepRead.ParallelTerms,
         session = this.session;
-      if (!terms.supported(page.language) || !page.fingerprint || this.count < 2) return [];
+      const preferred = terms.userTerms(page.language);
+      const compile = (entries = []) => terms.compile(entries,preferred);
+      if (!terms.supported(page.language) || !page.fingerprint || this.count < 2) return compile();
       const key = JSON.stringify([session.key, page.fingerprint, page.language]);
-      if (this.termCache?.key === key) return this.termCache.glossary;
+      if (this.termCache?.key === key) return compile(this.termCache.entries);
       let entries = await DeepRead.Store.comparisonData(
         session.key,
         page.fingerprint,
@@ -633,16 +718,19 @@
       );
       if (signal.aborted) return [];
       if (!Array.isArray(entries)) {
-        if (!build || !DeepRead.LLM.isConfigured()) return [];
+        if (!build || !DeepRead.LLM.isConfigured()) return compile();
         this.status.textContent = tr("正在读取本文的重复术语…", "Finding recurring terms in this paper…");
         const parsed = session.data?.contentList?.length ? session.data.contentList : this.parsed?.items;
+        const { figures, tables } = this.translationScope;
+        const sampleLabels = figures && tables;
         const items = parsed?.length ? parsed : [],
           labels = [];
         const pdf = session.pdfAdapter().pdfDocument;
         // Parsed text already covers every page. Sample PDF-only chart labels
         // across the article instead of delaying the model for a second full scan.
-        const indices = parsed?.length
-          ? [
+        let indices = [];
+        if (!parsed?.length) indices = Array.from({ length: this.count }, (_, index) => index);
+        else if (sampleLabels) indices = [
               ...new Set([
                 page.index,
                 0,
@@ -653,8 +741,7 @@
                 Math.floor(this.count * 0.55),
                 Math.floor(this.count * 0.78)
               ])
-            ].filter((index) => index < this.count)
-          : Array.from({ length: this.count }, (_, index) => index);
+            ].filter((index) => index < this.count);
         for (let start = 0; start < indices.length; start += 6) {
           if (signal.aborted) return [];
           const group = indices.slice(start, start + 6);
@@ -665,7 +752,7 @@
               continue;
             }
             const { chars = [], viewBox } = sample.value;
-            labels.push(...terms.shortLabels(chars));
+            if (sampleLabels) labels.push(...terms.shortLabels(chars));
             if (!parsed?.length)
               items.push(
                 ...DeepRead.TextLayerParser.buildContentList([{ pageIndex: group[i], viewBox, chars }])
@@ -679,9 +766,10 @@
             "正在统一本文反复出现的术语…",
             "Choosing consistent terms for this paper…"
           );
+        const fixed = compile();
         const early =
           candidates.length && DeepRead.prefs.llmConfig().concurrency > 1
-            ? terms.preview(page.units, candidates)
+            ? terms.preview(page.units, candidates).filter(unit => !terms.constrain(unit,fixed))
             : [];
         const [extracted, preview] = await Promise.allSettled([
           terms.extract(candidates, page.language, request, signal),
@@ -699,16 +787,15 @@
         if (extracted.status === "rejected") {
           this.termWarning = true;
           DeepRead.log("Paper terminology unavailable", String(extracted.reason));
-          return [];
+          return compile();
         }
         entries = extracted.value;
         entries = await DeepRead.Store.savePaperTerms(session.key, page.fingerprint, page.language, entries);
         if (signal.aborted) return [];
         session.hasComparisonCache = true;
       }
-      const glossary = terms.compile(entries);
-      if (!signal.aborted) this.termCache = { key, glossary };
-      return glossary;
+      if (!signal.aborted) this.termCache = { key, entries };
+      return compile(entries);
     }
 
     async preparePanelColors(page, signal) {
@@ -731,7 +818,7 @@
       await this.preparePanelColors(page,signal);
       if (signal.aborted) return;
       const hadLabels = page.rasterLabels;
-      const artwork = DeepRead.FigureOCR.recognize(this, page, signal).catch((error) => {
+      const artwork = this.translationScope.figures && DeepRead.FigureOCR.recognize(this, page, signal).catch((error) => {
         if (!signal.aborted) {
           page.figureError = true;
           DeepRead.log("Figure text unavailable; retaining original artwork", String(error));
@@ -896,6 +983,7 @@
       const token = (this.book = new AbortController());
       const signal = token.signal;
       const limit = Math.floor(DeepRead.prefs.llmConfig().concurrency);
+      const { figures, tables } = this.translationScope;
       const request = translationTransport(limit, signal);
       this.bookButton.textContent = tr("停止翻译", "Stop translation");
       this.translateButton.disabled = this.retryParse.disabled = true;
@@ -998,6 +1086,7 @@
                   saved,
                   partial: partials?.get(index)
                 };
+                if (!figures && tables) await DeepRead.FigureOCR.restoreCached(this, page);
                 this.prepareUnits(page);
               }
               await this.translateUnits(page, signal, pageConcurrency, glossary, selection, request);
@@ -1059,7 +1148,7 @@
         !units || !!this.book || !!this.exportJob || !!this.page?.busy;
       const incomplete = !units || this.needsParse() || units.some(u => !u.translation);
       for (const option of this.exportControl.options) {
-        if (option.value && option.value !== "options") option.disabled = incomplete;
+        if (option.value && !["options","review"].includes(option.value)) option.disabled = incomplete;
       }
     }
 

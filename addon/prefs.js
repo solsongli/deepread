@@ -24,6 +24,7 @@ pref("extensions.zotero.deepread.parser.selfHostBackend", "pipeline");
 pref("extensions.zotero.deepread.parser.grobidURL", "http://127.0.0.1:8070");
 
 pref("extensions.zotero.deepread.language", "zh");
+pref("extensions.zotero.deepread.translation.glossary", "[]");
 pref("extensions.zotero.deepread.filterAuthorBlocks", true);
 pref("extensions.zotero.deepread.view.marginCards", true);
 pref("extensions.zotero.deepread.view.structureBar", true);

@@ -240,12 +240,43 @@
     return new RegExp("(?<![\\p{L}\\p{N}_-])" + parts.join("(?:\\s+|[-‐‑])") + "(?![\\p{L}\\p{N}_-])", "giu");
   }
 
-  function compile(entries) {
-    return entries
+  const termKey = source => source.normalize("NFKC").trim().replace(/\s+/gu," ").toLowerCase();
+
+  function savedTerms() {
+    try {
+      const rows = JSON.parse(DeepRead.prefs.get("translation.glossary") || "[]");
+      return Array.isArray(rows) ? rows.filter(row => typeof row?.language === "string" &&
+        typeof row.source === "string" && typeof row.target === "string" && row.source.trim() && row.target.trim()) : [];
+    } catch (error) {
+      DeepRead.log("Could not read the translation glossary",String(error));
+      return [];
+    }
+  }
+
+  const userTerms = language => savedTerms().filter(row => row.language === language);
+
+  function setUserTerm(language, source, target, previousSource = source) {
+    source = source.trim().replace(/\s+/gu," ");
+    target = target.trim().replace(/\s+/gu," ");
+    if (!source) return;
+    if (/⟦D+\d+⟧/u.test(source + target)) throw new Error(DeepRead.bilingual("术语表请使用文字。", "Use plain text for the glossary."));
+    const keys = new Set([termKey(source),termKey(previousSource)]);
+    const previous = savedTerms().filter(row => row.language !== language || !keys.has(termKey(row.source)));
+    if (target) previous.push({language,source,target});
+    DeepRead.prefs.set("translation.glossary",JSON.stringify(previous));
+  }
+
+  function compile(entries, preferred = []) {
+    const fixed = preferred.map(entry => {
+      const quoted = entry.source.replace(/[.*+?^${}()|[\]\\]/gu,"\\$&").replace(/\s+/gu,"\\s+");
+      return {...entry,regex:new RegExp("(?<![\\p{L}\\p{N}_-])"+quoted+"(?![\\p{L}\\p{N}_-])","giu")};
+    }).sort((a,b) => b.source.length-a.source.length);
+    const inferred = entries
       .filter((e) => typeof e?.source === "string" && typeof e.target === "string" && e.target)
       .map((e) => ({ ...e, regex: expression(e.source) }))
       .filter((e) => e.regex)
       .sort((a, b) => b.source.length - a.source.length);
+    return [...fixed,...inferred];
   }
 
   function preview(units, candidates) {
@@ -266,14 +297,16 @@
   }
 
   function constrain(unit, glossary) {
-    if (!glossary.length || unit.verbatim || ["ref_text", "code_comment"].includes(unit.role)) return null;
+    if (!glossary.length || unit.verbatim || unit.manual || ["ref_text", "code_comment"].includes(unit.role)) return null;
     const input = unit.modelText || unit.styled || unit.source,
-      matches = [];
+      matches = [],
+      protectedSpans = [...input.matchAll(/⟦D+\d+⟧/gu)];
     for (const term of glossary) {
       for (const m of input.matchAll(term.regex)) {
         const start = m.index,
           end = start + m[0].length;
-        if (!matches.some((p) => p.start < end && start < p.end))
+        if (!matches.some((p) => p.start < end && start < p.end) &&
+            !protectedSpans.some(p => p.index < end && start < p.index+p[0].length))
           matches.push({ start, end, source: m[0], display: term.target });
       }
     }
@@ -322,5 +355,5 @@
         : "";
     return { work: { ...unit, translation: "", modelText, tokens }, restore, ready };
   }
-  DeepRead.ParallelTerms = { supported, shortLabels, candidates, extract, compile, constrain, preview };
+  DeepRead.ParallelTerms = { supported, shortLabels, candidates, extract, userTerms, setUserTerm, compile, constrain, preview };
 })();

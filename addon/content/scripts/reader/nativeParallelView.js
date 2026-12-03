@@ -2,6 +2,7 @@
 (function () {
   const raw = (object) => object?.wrappedJSObject || object;
   const tr = (zh, en) => DeepRead.bilingual(zh, en);
+  const stackWidth = 840;
   const appOf = (view) => raw(view._iframeWindow).PDFViewerApplication;
   const element = (doc, tag, cls) => DeepRead.util.h(doc, tag, { class: cls });
   const stateOf = (viewer) => ({
@@ -10,6 +11,7 @@
     scale: viewer.currentScaleValue
   });
   function position(viewer) {
+    if (!viewer) return null;
     const visible = viewer._getVisiblePages?.().first;
     const index = visible ? visible.id - 1 : viewer.currentPageNumber - 1;
     const div = viewer.getPageView(index)?.div;
@@ -45,6 +47,7 @@
       this.pages = new Map();
       this.wanted = new Set();
       this.driver = 0;
+      this.mode = "parallel";
     }
     async open() {
       const { reader } = this,
@@ -63,7 +66,9 @@
         const v = appOf(existing).pdfViewer;
         this.secondaryState = { ...stateOf(v), anchor: position(v), rotation: v.pagesRotation };
       }
-      internal.toggleVerticalSplit(true);
+      this.split = host.clientWidth < stackWidth ? "horizontal" : "vertical";
+      if (this.split === "horizontal") internal.toggleHorizontalSplit(true);
+      else internal.toggleVerticalSplit(true);
       const secondary = (this.secondary = internal._secondaryView);
       await Promise.race([secondary.initializedPromise, this.ended]);
       if (this.closed) return;
@@ -116,11 +121,12 @@
           if (!e.target.closest?.("a,button,input,textarea,[role=button]")) highlight(e);
         };
         const leave = () => this.clearHighlight();
-        view.container.addEventListener("pointermove", highlight);
+        // Zotero's text and annotation layers can stop the bubbling event.
+        view.container.addEventListener("pointermove", highlight, true);
         view.container.addEventListener("click", activate, true);
         view.container.addEventListener("pointerleave", leave);
         this.cleanup.push(() => {
-          view.container.removeEventListener("pointermove", highlight);
+          view.container.removeEventListener("pointermove", highlight, true);
           view.container.removeEventListener("click", activate, true);
           view.container.removeEventListener("pointerleave", leave);
         });
@@ -130,7 +136,7 @@
       align(leftViewer, anchor);
       align(this.right.pdfViewer, anchor);
       const toolbarInput = () => {
-        this.driver = internal._lastViewPrimary === false ? 1 : 0;
+        this.driver = this.mode === "parallel" ? Number(internal._lastViewPrimary === false) : this.visibleSide();
         this.revealedPassage = null;
       };
       for (const type of ["pointerdown", "keydown"]) {
@@ -141,7 +147,7 @@
       const observer = new outer.defaultView.MutationObserver(() => {
         if (
           !this.closed &&
-          (!outer.body.classList.contains("enable-vertical-split-view") ||
+          (internal._state.splitType !== this.split ||
             internal._secondaryView !== secondary)
         )
           reader.close(false, false);
@@ -149,7 +155,38 @@
       observer.observe(outer.body, { attributes: true, attributeFilter: ["class"] });
       observer.observe(outer.getElementById("secondary-view"), { childList: true });
       this.cleanup.push(() => observer.disconnect());
+      const resize = new outer.defaultView.ResizeObserver(() => this.setMode(this.mode));
+      resize.observe(host);
+      this.cleanup.push(() => resize.disconnect());
       this.sync();
+    }
+
+    visibleSide() {
+      if (this.mode === "parallel") return this.driver;
+      return Number(this.mode === "translated");
+    }
+
+    setMode(mode) {
+      if (!this.ready || this.closed) return;
+      const split = mode === "parallel" && this.host.clientWidth < stackWidth ? "horizontal" : "vertical";
+      if (mode === this.mode && split === this.split) return;
+      const viewers = [this.left.pdfViewer, this.right.pdfViewer];
+      const previous = viewers[this.visibleSide()];
+      this.layoutAnchor ||= { anchor: position(previous), scale: previous.currentScaleValue };
+      this.mode = mode;
+      this.driver = this.visibleSide();
+      this.internal._lastViewPrimary = this.driver === 0;
+      this.revealedPassage = null;
+      this.clearHighlight();
+      this.host.dataset.readingView = mode;
+      for (const [i, pane] of [...this.host.querySelectorAll(":scope > .primary-view, :scope > .secondary-view")].entries())
+        pane.inert = mode !== "parallel" && i !== this.driver;
+      if (split !== this.split) {
+        this.split = split;
+        if (split === "horizontal") this.internal.toggleHorizontalSplit(true);
+        else this.internal.toggleVerticalSplit(true);
+      }
+      this.schedule();
     }
 
     schedule() {
@@ -162,14 +199,24 @@
     sync() {
       if (this.closed || !this.ready) return;
       const viewers = [this.left.pdfViewer, this.right.pdfViewer],
-        source = viewers[this.driver],
-        target = viewers[1 - this.driver];
+        side = this.visibleSide(),
+        source = viewers[side],
+        target = viewers[1 - side];
+      if (this.layoutAnchor) {
+        const { anchor, scale } = this.layoutAnchor;
+        this.layoutAnchor = null;
+        if (scale) source.currentScaleValue = scale;
+        if (anchor) {
+          if (source._setCurrentPageNumber) source._setCurrentPageNumber(anchor.index + 1, false);
+          align(source, anchor);
+        }
+      }
       if (source.pagesRotation !== target.pagesRotation) target.pagesRotation = source.pagesRotation;
       if (Math.abs(source.currentScale - target.currentScale) > 0.001)
         target.currentScale = source.currentScale;
       const reveal = this.revealedPassage;
-      const anchor = reveal?.side === this.driver ? reveal.anchor : position(source);
-      const targetPage = reveal?.side === this.driver ? reveal.anchor.index + 1 : source.currentPageNumber;
+      const anchor = reveal?.side === side ? reveal.anchor : position(source);
+      const targetPage = reveal?.side === side ? reveal.anchor.index + 1 : source.currentPageNumber;
       if (target.currentPageNumber !== targetPage) {
         if (target._setCurrentPageNumber) target._setCurrentPageNumber(targetPage, false);
         else target.currentPageNumber = targetPage;
@@ -177,7 +224,7 @@
       align(target, anchor);
       const v = this.right.pdfViewer,
         index = source.currentPageNumber - 1;
-      const visible = v._getVisiblePages?.().views || [];
+      const visible = this.mode === "original" ? [] : v._getVisiblePages?.().views || [];
       const ordered = [...new Set([index, ...Array.from(visible, (e) => e.id - 1)])].filter(
         (i) => i >= 0 && i < this.reader.count
       );
@@ -204,10 +251,11 @@
     navigate(index) {
       if (!this.ready || index < 0 || index >= this.reader.count) return;
       this.revealedPassage = null;
-      this.driver = 0;
-      const viewer = this.left.pdfViewer;
+      this.driver = this.visibleSide();
+      const apps = [this.left, this.right];
+      const viewer = apps[this.driver].pdfViewer;
       if (viewer.currentPageNumber !== index + 1) viewer.currentPageNumber = index + 1;
-      align(this.right.pdfViewer, position(viewer));
+      align(apps[1 - this.driver].pdfViewer, position(viewer));
       this.active = index;
     }
     async fill() {
@@ -245,6 +293,11 @@
         throw error;
       });
       return surface.promise;
+    }
+    clearPages() {
+      this.clearHighlight();
+      for (const s of this.pages.values()) this.reader.releaseSurface(s);
+      this.pages.clear();
     }
     mount(s) {
       const view = this.right.pdfViewer.getPageView(s.index),
@@ -344,8 +397,10 @@
         if (!Components.utils.isDeadWrapper(outline)) outline.remove();
       this.outlines = null;
       this.marked = null;
+      this.markedSentence = -1;
     }
     highlight(side, event) {
+      if (this.mode !== "parallel") return;
       const node = event.target.closest?.(".page[data-page-number]");
       const index = Number(node?.dataset.pageNumber) - 1,
         s = this.pages.get(index);
@@ -365,13 +420,17 @@
       const y = (event.clientY - area.top - node.clientTop) * height / node.clientHeight;
       const contains = ([l,t,w,h]) => x>=l && x<=l+w && y>=t && y<=t+h;
       const source = b => b.dataset.sourceRect.split(" ").map(Number);
+      const translatedPage = pages[1], origin = translatedPage.getBoundingClientRect();
+      const targetRect = element => {
+        const box = element.getBoundingClientRect();
+        const sx = width / translatedPage.clientWidth, sy = height / translatedPage.clientHeight;
+        return [(box.left-origin.left-translatedPage.clientLeft)*sx, (box.top-origin.top-translatedPage.clientTop)*sy,
+          box.width*sx, box.height*sy];
+      };
       const painted = b => {
         if (b.dataset.paintRects) return JSON.parse(b.dataset.paintRects);
         if (b.dataset.paintRect) return [b.dataset.paintRect.split(" ").map(Number)];
-        const target = pages[1], origin = target.getBoundingClientRect(), box = b.getBoundingClientRect();
-        const sx = width/target.clientWidth, sy = height/target.clientHeight;
-        return [[(box.left-origin.left-target.clientLeft)*sx,(box.top-origin.top-target.clientTop)*sy,
-          box.width*sx,box.height*sy]];
+        return [targetRect(b)];
       };
       let block;
       if (side === 0) block = blocks.find(b => contains(source(b)));
@@ -384,19 +443,37 @@
         if (!block) block = blocks.find(b => painted(b).some(contains));
       }
       const activated = event.type === "click";
-      if (block && block === this.marked && !activated && this.outlines?.every(o=>o.isConnected)) return;
-      this.clearHighlight();
-      if (!block) return;
-      const outlines = [];
+      if (!block) { this.clearHighlight(); return; }
       const fragments = block.dataset.sourceUnit === undefined ? [block] :
         blocks.filter(b=>b.dataset.sourceUnit===block.dataset.sourceUnit);
-      const rectangles = [[source(block)], fragments.flatMap(painted)];
+      let sentence = -1;
+      let rectangles = [[source(block)], fragments.flatMap(painted)];
+      const unit = s.page.units[Number(block.dataset.sourceUnit)];
+      if (fragments.length === 1 && !block.dataset.overflow && unit?.sentenceRects) {
+        const original = unit.sentenceRects.map(lines => lines.map(rect => {
+          const r = DeepRead.ParallelInk.project(rect, s.page.transform);
+          return [r.left, r.top, r.width, r.height];
+        }));
+        const translated = Array.from({ length: original.length }, () => []);
+        for (const span of block.querySelectorAll("[data-parallel-sentence]"))
+          translated[Number(span.dataset.parallelSentence)]?.push(targetRect(span));
+        const hit = (side === 0 ? original : translated).findIndex(lines => lines.some(contains));
+        if (hit >= 0 && translated[hit].length) {
+          sentence = hit;
+          rectangles = [original[hit], translated[hit]];
+        }
+      }
+      if (block === this.marked && sentence === this.markedSentence && !activated &&
+          this.outlines?.every(o=>o.isConnected)) return;
+      this.clearHighlight();
+      const outlines = [];
       for (const [sideIndex, div] of pages.entries()) {
         for (const [l,t,w,h] of rectangles[sideIndex]) {
-          const outline = element(div.ownerDocument, "div", "dr-native-outline");
+          const outline = element(div.ownerDocument, "div",
+            sentence < 0 ? "dr-native-outline" : "dr-native-outline dr-native-sentence-outline");
           outline.setAttribute("aria-hidden", "true");
           Object.assign(outline.style, {
-            position:"absolute",pointerEvents:"none",zIndex:"5",outline:"1.5px solid #387ab2",
+            position:"absolute",pointerEvents:"none",zIndex:"5",outline:sentence < 0 ? "1.5px solid #387ab2" : "",
             left:l/width*100+"%",top:t/height*100+"%",width:w/width*100+"%",height:h/height*100+"%"
           });
           div.append(outline);
@@ -405,7 +482,8 @@
       }
       this.outlines = outlines;
       this.marked = block;
-      if (!activated || !fragments.some(b => b.hasAttribute("data-flow-fragment"))) return;
+      this.markedSentence = sentence;
+      if (!activated || (sentence < 0 && !fragments.some(b => b.hasAttribute("data-flow-fragment")))) return;
       const other = pages[1-side];
       const viewer = (side === 0 ? this.right : this.left).pdfViewer;
       const port = viewer.container.getBoundingClientRect();
@@ -429,24 +507,26 @@
       this.ready = false;
       this.finish();
       if (this.frame) this.outer.defaultView.cancelAnimationFrame(this.frame);
-      this.clearHighlight();
       for (const clean of this.cleanup.splice(0))
         try {
           clean();
         } catch {}
-      for (const s of this.pages.values()) this.reader.releaseSurface(s);
-      this.pages.clear();
+      this.clearPages();
       if (this.rightDoc && !Components.utils.isDeadWrapper(this.rightDoc)) {
         DeepRead.PaperType.remove(this.rightDoc);
         for (const id of ["deepread-native-page-css", "deepread-native-math-css"])
           this.rightDoc.getElementById(id)?.remove();
       }
       const left = this.left?.pdfViewer,
-        anchor = left && position(left);
+        anchor = position([left, this.right?.pdfViewer][this.visibleSide()] || left);
+      delete this.host?.dataset.readingView;
+      for (const pane of this.host?.querySelectorAll(":scope > .primary-view, :scope > .secondary-view") || [])
+        pane.inert = false;
       if (restore && this.internal && this.internal._secondaryView === this.secondary) {
         if (!this.originalSplit) this.internal.disableSplitView();
         else {
           if (this.originalSplit === "horizontal") this.internal.toggleHorizontalSplit(true);
+          else this.internal.toggleVerticalSplit(true);
           const v = this.right?.pdfViewer,
             s = this.secondaryState;
           if (v && s) {

@@ -520,15 +520,21 @@
     return candidates;
   }
 
+  async function restoreCached(reader, page) {
+    const cache = await DeepRead.Store.comparisonData(reader.session.key, page.fingerprint, keyFor(page.index));
+    if (!Array.isArray(cache)) return false;
+    page.rasterLabels = cache;
+    return true;
+  }
+
   async function discover(reader, page) {
     if (page.imageCandidates !== undefined) return;
-    const cache = await DeepRead.Store.comparisonData(reader.session.key, page.fingerprint, keyFor(page.index));
-    page.rasterLabels = Array.isArray(cache) ? cache : [];
-    page.figureLabelsCached=Array.isArray(cache);
-    if (Array.isArray(cache)) {
+    page.figureLabelsCached = await restoreCached(reader, page);
+    if (page.figureLabelsCached) {
       page.imageCandidates = [];
       return;
     }
+    page.rasterLabels = [];
     try {
       const stripCache = await DeepRead.Store.comparisonData(reader.session.key, page.fingerprint,
         "figure-labels:v6:" + page.index);
@@ -696,5 +702,5 @@
     }
   }
 
-  DeepRead.FigureOCR = { discover, recognize };
+  DeepRead.FigureOCR = { discover, recognize, restoreCached };
 })();

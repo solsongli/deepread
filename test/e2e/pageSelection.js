@@ -234,15 +234,15 @@ E2E.run = async function () {
         panel.open && panel.querySelector('[name="save"]').hidden &&
           [...panel.querySelector('[name="scope"]').options].map(o => o.value).join() === "current,range,all");
       const sent = [];
+      let firstRequest;
       const rowsOf = args => JSON.parse(args.messages[0].content.split("\n").slice(1).join("\n"));
       D.LLM.complete = async args => {
         const rows = rowsOf(args);
-        if (!sent.length) {
-          const blank = await record(0);
-          check("retranslation clears the selected cache and removes old text before requesting the model",
-            !!blank.generation && blank.translations.length === 0 &&
-              c.page.units.every(u => !u.translation || u.verbatim));
+        if (!firstRequest) {
+          const cleared = c.page.units.every(u => !u.translation || u.verbatim);
+          firstRequest = record(0).then(blank => cleared && !!blank?.generation && !blank.translations.length);
         }
+        await firstRequest;
         sent.push(...rows.map(row => row.source_text));
         return { content: JSON.stringify({ translations: rows
           .filter(row => row.source_text.includes("Layout comparison"))
@@ -250,6 +250,8 @@ E2E.run = async function () {
       };
       translate.click();
       await wait(()=>!panel.querySelector("fieldset").disabled);
+      check("retranslation clears the selected cache and removes old text before requesting the model",
+        await firstRequest);
       const partial = await record(0);
       check("fresh requests cover both old translations and only save the passages accepted in this run",
         sent.some(s => s.includes("Layout comparison")) && sent.some(s => s.includes("estimate")) &&

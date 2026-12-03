@@ -1,13 +1,22 @@
 /* Physical page coordinates are in PDF viewport units. The same outer scale
  * is applied to the original raster and the translated sheet. AGPL-3.0-or-later */
 #split-view.dr-native-active { padding-top: var(--dr-native-bar, 32px); box-sizing: border-box; }
+#split-view.dr-native-active[data-reading-view="original"] > .secondary-view,
+#split-view.dr-native-active[data-reading-view="translated"] > .primary-view {
+  position:absolute; inset:var(--dr-native-bar,32px) 0 0; width:100%;
+  opacity:0; pointer-events:none; z-index:-1;
+}
+#split-view.dr-native-active[data-reading-view="translated"] > .secondary-view { width:100%; }
+#split-view.dr-native-active:is([data-reading-view="original"],[data-reading-view="translated"]) > .split-view-resizer {
+  display:none;
+}
 .dr-native-tools { position: absolute; z-index: 8; inset: 0 0 auto; padding: 0; margin: 0;
   color: var(--dr-text); background: var(--dr-surface); font: 12px/1.4 var(--dr-font, sans-serif); }
 .deepread-parallel [hidden], .dr-native-more[hidden] { display:none !important; }
 .dr-parallel-bar { display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; padding:4px 9px; border-bottom:1px solid var(--dr-border); }
 .dr-parallel-status { flex:1 1 14em; min-width:0; color:var(--dr-muted);
   white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.deepread-parallel button, .dr-parallel-export, .dr-native-more { font:inherit; color:var(--dr-text); background:var(--dr-surface);
+.deepread-parallel button, .deepread-parallel select, .dr-native-more { font:inherit; color:var(--dr-text); background:var(--dr-surface);
   padding:3px 8px; border:1px solid var(--dr-border); border-radius:var(--dr-control-radius,4px); cursor:pointer; }
 .deepread-parallel button:disabled {opacity:.5;cursor:default;}
 .deepread-parallel button:focus-visible,.dr-native-more:focus-visible {outline:2px solid var(--dr-accent,#3975a3);}
@@ -19,6 +28,7 @@
 .dr-native-page:not([data-translated]) > .dr-parallel-stage {opacity:0;pointer-events:none;}
 .dr-native-page:not([data-translated]) .dr-parallel-text {pointer-events:none;}
 .dr-native-more {position:absolute;bottom:4px;right:8px;z-index:2;color:#24384c;background:#fff;font:12px sans-serif;}
+.dr-native-sentence-outline {background:rgba(55,124,192,.15);border-radius:2px;}
 .dr-native-print-work {position:fixed;left:-30000px;top:0;right:auto;bottom:auto;width:1200px;height:1400px;overflow:visible;}
 .dr-parallel-stage { position: absolute; inset: 0 auto auto 0; transform-origin: 0 0; }
 .dr-parallel-stage > canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
@@ -66,3 +76,14 @@
 .dr-native-passages p {line-height:1.65;}
 
 .dr-options-check {display:flex;align-items:center;gap:.5em;}
+
+.dr-translation-review[open] {width:min(44rem,94vw);}
+.dr-review-original {margin:0;max-height:10em;overflow:auto;white-space:pre-wrap;
+  padding:.55em .7em;border-inline-start:2px solid var(--dr-border);}
+.dr-review-draft {display:grid;gap:.35em;}
+.dr-review-draft textarea {width:100%;box-sizing:border-box;resize:vertical;font:inherit;color:inherit;
+  background:var(--dr-surface);border:1px solid var(--dr-border);border-radius:var(--dr-control-radius);padding:.55em;}
+.dr-review-tokens {margin:0;color:var(--dr-muted);overflow-wrap:anywhere;}
+.dr-review-actions {display:flex;flex-wrap:wrap;justify-content:flex-end;gap:.5em;}
+.dr-translation-review details {margin-top:.85em;}
+.dr-translation-review details fieldset {margin-top:.65em;}

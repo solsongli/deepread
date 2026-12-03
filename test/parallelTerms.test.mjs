@@ -9,6 +9,22 @@ for (const file of ["parallelInline", "parallelTerms"]) {
 }
 const { ParallelTerms: T, ParallelInline: I } = scope.DeepRead;
 const asJSON = (a) => JSON.parse(JSON.stringify(a));
+{
+  let saved = "[]";
+  scope.DeepRead.prefs = {get:()=>saved,set:(_key,value)=>{saved=value;}};
+  T.setUserTerm("zh","Adaptive planning","适应规划");
+  T.setUserTerm("zh","adaptive  planning","自适应规划");
+  T.setUserTerm("zh-TW","Adaptive planning","自適應規劃");
+  assert.deepEqual(asJSON(T.userTerms("zh")),[{language:"zh",source:"adaptive planning",target:"自适应规划"}]);
+  const glossary = T.compile([{source:"adaptive planning",target:"自动术语"}],T.userTerms("zh"));
+  const term = {source:"Adaptive planning is useful.",translation:"",tokens:[]};
+  assert.equal(T.constrain(term,glossary).work.tokens[0].display,"自适应规划");
+  assert.equal(T.constrain({...term,manual:true},glossary),null);
+  assert.equal(T.constrain({...term,source:"The value is ⟦D0⟧."},T.compile([],[{source:"D0",target:"占位"}])),null);
+  T.setUserTerm("zh","adaptive planning","");
+  assert.equal(T.userTerms("zh").length,0);
+  assert.equal(T.userTerms("zh-TW").length,1);
+}
 const sources = [
   { page_idx: 0, type: "text", text: "We apply model predictive control (MPC) with a local temporal window." },
   {

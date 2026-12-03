@@ -51,13 +51,21 @@
       ["file", tr("保存文件", "Save to file")],
       ["library", tr("Zotero 文库并打开", "Zotero library and open")]
     ]);
-    const redo = el("input", "");
-    redo.type = "checkbox";
-    redo.name = "retranslate";
-    redo.checked = retranslate;
-    const redoLabel = el("label", "dr-options-check");
-    redoLabel.append(redo, tr("从头翻译所选页", "Retranslate selected pages from scratch"));
-    fields.append(redoLabel);
+    const check = (name, text, checked) => {
+      const input = el("input", "");
+      input.type = "checkbox";
+      input.name = name;
+      input.checked = checked;
+      const label = el("label", "dr-options-check");
+      label.append(input, text);
+      fields.append(label);
+      return input;
+    };
+    const scopeOptions = reader.translationScope;
+    const figures = check("figure-text", tr("翻译图内文字", "Translate figure labels"), scopeOptions.figures);
+    const tables = check("table-text", tr("翻译表格单元格", "Translate table cells"), scopeOptions.tables);
+    const redo = check("retranslate", tr("从头翻译所选页", "Retranslate selected pages from scratch"), retranslate);
+    const redoLabel = redo.parentElement;
     const status = el("p", "dr-options-status");
     status.setAttribute("role", "status");
     const actions = el("div", "dr-options-actions");
@@ -102,6 +110,22 @@
     }
     fields.addEventListener("input", refresh);
     fields.addEventListener("change", refresh);
+    const saveScope = async () => {
+      if (busy) return;
+      busy = fields.disabled = translate.disabled = save.disabled = true;
+      let error;
+      try {
+        await reader.setTranslationScope({ figures: figures.checked, tables: tables.checked });
+      } catch (failure) {
+        error = DeepRead.util.formatError(failure);
+      } finally {
+        busy = fields.disabled = false;
+        refresh();
+        if (error) status.textContent = error;
+      }
+    };
+    figures.addEventListener("change", saveScope);
+    tables.addEventListener("change", saveScope);
     function dismiss() {
       if (busy) {
         reader.book?.abort();

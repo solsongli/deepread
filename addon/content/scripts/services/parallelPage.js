@@ -125,6 +125,7 @@
 
   function sourceParagraph(item, i) {
     let text = item.text;
+    const referenceList = item.type === "list" && item.sub_type === "ref_text";
     if (visual.has(item.type))
       text = item.captionFrames?.length ? [] : item.image_caption || item.table_caption || item.chart_caption || [];
     else if (item.type === "list") text = item.list_items;
@@ -133,7 +134,7 @@
       paragraphText: typeof text === "string" ? text.trim() : "",
       paragraphIndex: i,
       minerUid: item.id ?? `item:${i}`,
-      paragraphType: item.text_level > 0 ? "title" : item.type,
+      paragraphType: referenceList ? "ref_text" : item.text_level > 0 ? "title" : item.type,
       headingLevel:item.text_level, layoutPart:item.layoutPart,
       bbox: item.bbox,
       context: item.context,
@@ -346,7 +347,7 @@
     return result;
   }
 
-  function visualSources(sources, items, chars, view, rasterLabels) {
+  function visualSources(sources, items, chars, view, rasterLabels, figureLabels) {
     for (const item of items) {
       const owner = item.id;
       const parts = item.captionFrames || [];
@@ -417,6 +418,7 @@
         minerUid:String(header.p.minerUid)+":panel-name:"+key,
         hint:"Table heading. The same panel name is printed under a figure as "+label.text+"."});
     }
+    if (!figureLabels) return;
     const definitions = [];
     if (rasterLabels.length) {
       for (const p of sources) {
@@ -823,7 +825,8 @@
     language = "zh",
     rasterLabels = [],
     clippedLabels, panelColors,
-    saved = []
+    saved = [],
+    figureLabels = true
   }) {
     chars = DeepRead.ParallelFrames.repairScripts(DeepRead.Typography.composeAccents(chars));
     // Direct text-layer results have no service ids. Bind every recovered
@@ -864,7 +867,7 @@
         sources.push(p);
     }
     sources.push(...uncoveredHeadings(sources, chars, view, recovered.tableBounds));
-    visualSources(sources, items, chars, view, rasterLabels);
+    visualSources(sources, items, chars, view, rasterLabels, figureLabels);
     const paperTitle = items.find((it) => it.page_idx === 0 && it.text_level === 1 && valid(it.bbox));
     const firstSection = items.find(
       (it) =>
@@ -1083,6 +1086,15 @@
         block.typewriterBody = p.typewriterBody;
         block.typewriterHeading = p.typewriterHeading;
         block.role = type;
+        if (!orient && local.length && ["text", "text_with_equation", "list"].includes(type)) {
+          const glyphs = local.slice(firstBody);
+          const { text, mapping } = glyphStream(glyphs);
+          const sentences = DeepRead.ParallelSentences.ranges(text);
+          if (sentences.length > 1) {
+            const rects = sentences.map(({ start, end }) => linesOf(glyphs.slice(mapping[start], mapping[end - 1] + 1)));
+            if (rects.every(lines => lines.length)) block.sentenceRects = rects;
+          }
+        }
         block.headingLevel=p.headingLevel;
         block.layoutPart=p.layoutPart;
         if (p.layoutPart === "runningTitle" && local.some(c => /CMCSC|small[-_ ]?caps/iu.test(c.fontName || "")))
@@ -1435,6 +1447,13 @@
     }
     for (const u of units) {
       let cached = bySource.get(identity(u));
+      if (cached?.manual && cached.contract === contract(u) && DeepRead.ParallelInline.valid(u,cached.text)) {
+        u.translation = cached.text;
+        u.manual = true;
+        u.revisions = cached.revisions || [];
+        u.termBase = cached.replaces;
+        continue;
+      }
       if (u.translation && DeepRead.ParallelInline.valid(u,u.translation)) {
         if (cached?.replaces === u.translation && cached.contract === contract(u) && DeepRead.ParallelInline.valid(u,cached.text)) {
           u.termBase=u.translation;
@@ -1470,7 +1489,8 @@
   }
   function records(units) {
     return units.filter((u) => u.translation).map((u) => ({ identity: identity(u), contract: contract(u), text: u.translation,
-      ...(u.termBase ? {replaces:u.termBase} : {}) }));
+      ...(u.termBase ? {replaces:u.termBase} : {}),
+      ...(u.manual ? {manual:true,revisions:u.revisions} : {}) }));
   }
 
   function interruptedContext(items, pageIndex) {

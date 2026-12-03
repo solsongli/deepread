@@ -84,7 +84,7 @@ E2E.run = async function () {
   const session = D.Session.forReader(reader);
   await session.init();
   const control = (session.comparison = new D.ParallelReader(session));
-  const original = D.LLM.complete;
+  const original = D.LLM.complete, recognize = D.FigureOCR.recognize;
   const labels = new Map([
     ["Control", "对照"],
     ["Treatment", "处理"],
@@ -96,8 +96,12 @@ E2E.run = async function () {
     ["Insert","插入"],
     ["Example measurements", "测量示例"]
   ]);
-  let calls = 0;
+  let calls = 0, recognitionCalls = 0;
   try {
+    D.FigureOCR.recognize = (...args) => {
+      recognitionCalls++;
+      return recognize(...args);
+    };
     D.LLM.complete = async (args) => {
       const rows = JSON.parse(args.messages[0].content.split("\n").slice(1).join("\n"));
       calls++;
@@ -116,6 +120,27 @@ E2E.run = async function () {
       calls === 0 && !control.page.rasterLabels.length &&
         control.page.imageCandidates.some(candidate=>candidate.panels?.length===3)
     );
+    const toggleFigures = async checked => {
+      control.exportControl.value = "options";
+      control.exportControl.dispatchEvent(new control.doc.defaultView.Event("change",{bubbles:true}));
+      const options = control.optionsDialog, figure = options.querySelector('[name="figure-text"]');
+      figure.checked = checked;
+      figure.dispatchEvent(new control.doc.defaultView.Event("change",{bubbles:true}));
+      for (let i=0; i<120 && options.querySelector("fieldset").disabled; i++) await wait(30);
+      if (options.querySelector("fieldset").disabled) throw Error("Scope switch did not finish");
+      options.close();
+      for (let i=0; i<120 && control.optionsDialog; i++) await wait(30);
+    };
+    await toggleFigures(false);
+    await control.translatePage();
+    check("body-only reading skips local image discovery, OCR and requests for figure text",
+      control.translationScope.figures===false && control.translationScope.tables &&
+      recognitionCalls===0 && calls===0 && !control.page.imageCandidates);
+    control.close(false);
+    await control.open(session.overlay.readerDoc.querySelector(".dr-parallel-button"));
+    check("a paper remembers its figure text setting across reader reopen",
+      control.translationScope.figures===false && !control.page.rasterLabels);
+    await toggleFigures(true);
     await control.translateBook();
     const page = control.page,
       translated = control.target.stage;
@@ -158,8 +183,15 @@ E2E.run = async function () {
       "the saved PDF contains selectable translated labels",
       ["对照", "处理", "基线"].every((s) => extracted.includes(s))
     );
+    await toggleFigures(false);
+    check("disabling figure translation leaves the original chart visible with no extra request",
+      !control.target.stage.textContent.includes("基线") && !control.page.units.some(u=>u.role==="figure_label") && calls===previous);
+    await toggleFigures(true);
+    check("re-enabling figure translation displays its cached labels",
+      control.target.stage.textContent.includes("基线") && calls===previous);
   } finally {
     D.LLM.complete = original;
+    D.FigureOCR.recognize = recognize;
     control.close(false);
   }
   await wait(300);

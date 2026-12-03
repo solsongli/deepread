@@ -34,7 +34,7 @@ E2E.run = async function () {
   const originalLLM = D.LLM.complete, originalParser = D.Parser.parsePDF;
   const translated = (text) => {
     if (text.includes('Layout comparison')) return '版式对照';
-    if (text.includes('Closed-loop')) return '**闭环动作。** 保留*局部反馈*，核对DDPM预测。';
+    if (text.includes('Closed-loop')) return '**闭环动作。** 保留*局部反馈*。核对DDPM预测。';
     if (text.includes('Visual inputs')) return '**视觉输入。** 编码不同视角，让图像留在原处。';
     if (text.includes('separate control')) return '两组实验在相同条件下比较。'.repeat(24) + 'Diffusion Policy 2020——完整的结尾。';
     if (text.includes('Figure')) return '图 ⟦D0⟧：两次试验的比较。';
@@ -139,10 +139,66 @@ E2E.run = async function () {
       relative(native.outlines[2]).every((v,i)=>Math.abs(v-[12,31,36,10][i])<.1));
     part.remove();
     native.clearHighlight();
+    const sentence = list[0].querySelector('[data-parallel-sentence="1"]');
+    const segment = sentence?.getBoundingClientRect();
+    sentence?.dispatchEvent(new c.surface.doc.defaultView.PointerEvent("pointermove",{
+      bubbles:true,clientX:segment.left+segment.width/2,clientY:segment.top+segment.height/2
+    }));
+    check("hovering one translated sentence highlights its matching source sentence",
+      native.marked===list[0] && native.markedSentence===1 && native.outlines.length>=2 &&
+      native.outlines.every(o=>o.classList.contains("dr-native-sentence-outline")) &&
+      native.outlines[0].getBoundingClientRect().width<native.outlines[0].parentNode.clientWidth/3);
+    const leftPage=left.getPageView(0).div;
+    const glyph=D.ParallelInk.project(lead.sentenceRects[2][0],c.page.transform);
+    const leftBox=leftPage.getBoundingClientRect();
+    const sourceWindow=leftPage.ownerDocument.defaultView;
+    leftPage.dispatchEvent(new sourceWindow.PointerEvent("pointermove",Components.utils.cloneInto({
+      bubbles:true,clientX:leftBox.left+leftPage.clientLeft+(glyph.left+glyph.width/2)*leftPage.clientWidth/c.page.width,
+      clientY:leftBox.top+leftPage.clientTop+(glyph.top+glyph.height/2)*leftPage.clientHeight/c.page.height
+    },sourceWindow)));
+    check("hovering a different source sentence tracks it within the same translated block",
+      native.marked===list[0] && native.markedSentence===2);
+    native.clearHighlight();
     const dims=()=>[left.getPageView(0).div,right.getPageView(0).div].map(el=>el.getBoundingClientRect());
     const [original,target]=dims();
     check("native split pages have equal width and aligned vertical positions",
       Math.abs(original.width-target.width)<1.1 && Math.abs(original.height-target.height)<1.1 && Math.abs(original.top-target.top)<2);
+    const initialModeCalls = calls;
+    const setMode = async mode => {
+      c.viewMode.value=mode;
+      c.viewMode.dispatchEvent(new doc.defaultView.Event("change",{bubbles:true}));
+      await until(()=>native.mode===mode && !native.layoutAnchor);
+    };
+    const offsetRatio = viewer => {
+      const view = viewer.getPageView(0).div;
+      return (viewer.container.getBoundingClientRect().top-view.getBoundingClientRect().top-view.clientTop)/view.clientHeight;
+    };
+    left.currentScaleValue="page-width";
+    left.container.scrollTop=leftPage.clientHeight*.24;
+    await until(()=>Math.abs(offsetRatio(left)-offsetRatio(right))<.02);
+    const y=offsetRatio(left);
+    const [firstPane,secondPane]=native.host.querySelectorAll(":scope > .primary-view, :scope > .secondary-view");
+    await setMode("original");
+    check("original mode fills the reader and keeps the original reading position",
+      secondPane.inert && !firstPane.inert && firstPane.clientWidth>=native.host.clientWidth-1 &&
+      left.currentPageNumber===1 && Math.abs(offsetRatio(left)-y)<.025);
+    await setMode("translated");
+    check("translation mode uses the native translated page at the same reading position",
+      firstPane.inert && !secondPane.inert && secondPane.clientWidth>=native.host.clientWidth-1 &&
+      right.currentPageNumber===1 && Math.abs(offsetRatio(right)-y)<.025 && calls===initialModeCalls);
+    await setMode("parallel");
+    const oldWidth = native.host.style.width;
+    native.host.style.width="760px";
+    await until(()=>doc.body.classList.contains("enable-horizontal-split-view") && !native.layoutAnchor);
+    check("a narrow reader stacks the two native panes with synchronized scrolling",
+      !firstPane.inert && !secondPane.inert && secondPane.getBoundingClientRect().top>firstPane.getBoundingClientRect().top &&
+      Math.abs(offsetRatio(left)-offsetRatio(right))<.025 && calls===initialModeCalls);
+    await shot("parallel-stacked.png");
+    native.host.style.width=oldWidth;
+    await until(()=>doc.body.classList.contains("enable-vertical-split-view") && !native.layoutAnchor);
+    left.container.dispatchEvent(new leftPage.ownerDocument.defaultView.PointerEvent("pointerdown",{bubbles:true}));
+    left.container.scrollTop=0;
+    await until(()=>Math.abs(offsetRatio(left)-offsetRatio(right))<.02);
     const paperStyle=c.page.styleProfile.roles;
     const body=actions.find(el=>el.dataset.typeRole==="body");
     const originalBodySize=body.style.fontSize, originalBodyStep=body.style.lineHeight;
@@ -491,6 +547,70 @@ E2E.run = async function () {
     const doc2=c.native.right.pdfViewer;
     check("the original and translated panes remain real PDF pages after reopening",c.target.stage.closest(".page")===Components.utils.unwaiveXrays(doc2.getPageView(0).div));
     const key=s.key, fingerprint=c.page.fingerprint;
+    const reviewCalls = calls;
+    function review() {
+      c.exportControl.value = "review";
+      c.exportControl.dispatchEvent(new doc.defaultView.Event("change",{bubbles:true}));
+      return c.reviewDialog;
+    }
+    const cachedLead = () => c.page.units.find(u => u.source.includes("Closed-loop actions"));
+    const previous = D.ParallelPage.records([cachedLead()])[0];
+    const editable = () => c.page.units.filter(u => u.translation && !u.verbatim);
+    const edit = (dialog,name) => dialog.querySelector(`[name="${name}"]`);
+    function editPassage(dialog) {
+      const picker=edit(dialog,"passage");
+      picker.value=String(editable().indexOf(cachedLead()));
+      picker.dispatchEvent(new doc.defaultView.Event("change"));
+      return edit(dialog,"translation");
+    }
+    let dialog=review(), draft=editPassage(dialog);
+    check("the translation review opens with the existing passage", dialog.open && draft.value===previous.text);
+    draft.value="省略了原稿的强调。";
+    draft.dispatchEvent(new doc.defaultView.Event("input"));
+    edit(dialog,"save-translation").click();
+    await until(()=>/粗体|bold/iu.test(dialog.querySelector('[role="status"]').textContent));
+    check("the manual editor protects source emphasis",cachedLead().translation===previous.text);
+    const revision=previous.text.replace("缓存的闭环动作","手工校译闭环动作");
+    draft.value=revision;
+    draft.dispatchEvent(new doc.defaultView.Event("input"));
+    edit(dialog,"save-translation").click();
+    await until(()=>cachedLead().manual && !c.page.busy);
+    check("manual editing reflows only the current page from the local cache",calls===reviewCalls &&
+      cachedLead().translation===revision && c.target.stage.textContent.includes("手工校译闭环动作"));
+    await D.Store.mergeComparisonTranslations(key,fingerprint,"page:0:zh",[previous],c.page.saved);
+    const afterEdit=await D.Store.comparisonData(key,fingerprint,"page:0:zh");
+    check("an automatic result cannot overwrite a manual edit",(afterEdit.translations??afterEdit)
+      .some(row=>row.identity===previous.identity && row.manual && row.text===revision));
+    dialog.close();
+    await until(()=>!c.reviewDialog);
+    c.close(false);
+    await c.open(button);
+    await c.showPage(0);
+    const revisedFile=PathUtils.join(E2E.env("DEEPREAD_E2E_SHOTS"),"reviewed-page.pdf");
+    const savedRevision=await c.savePDF("page",revisedFile);
+    const revisedItem=await Zotero.Attachments.importFromFile({
+      file:Zotero.File.pathToFile(revisedFile),libraryID:Zotero.Libraries.userLibraryID
+    });
+    const revisedText=(await Zotero.PDFWorker.getFullText(revisedItem.id)).text.replace(/\s+/gu,"");
+    check("a new PDF export contains the saved revision as searchable text",
+      savedRevision && revisedText.includes("手工校译闭环动作") && calls===reviewCalls);
+    dialog=review();
+    draft=editPassage(dialog);
+    check("manual edits persist over deep-read cached text after reopening",draft.value===revision && !edit(dialog,"undo").disabled);
+    edit(dialog,"undo").click();
+    await until(()=>cachedLead().translation===previous.text && !c.page.busy);
+    check("undo restores the previous translation without an AI request",calls===reviewCalls && !cachedLead().manual &&
+      c.target.stage.textContent.includes("缓存的闭环动作"));
+    dialog.querySelector("details").open=true;
+    edit(dialog,"term-source").value="Closed-loop actions";
+    edit(dialog,"term-target").value="闭环控制动作";
+    edit(dialog,"save-term").click();
+    const pinned=await c.paperTerms(c.page,c.controller.signal,false);
+    check("terms saved in the review dialog reach the current PDF translation glossary",calls===reviewCalls &&
+      D.ParallelTerms.constrain({...cachedLead(),translation:""},pinned).work.tokens.some(t=>t.display==="闭环控制动作"));
+    edit(dialog,"remove-term").click();
+    dialog.close();
+    await until(()=>!c.reviewDialog);
     await s.clearResults(); check('clearing the paper closes the comparison and removes its page cache', !c.root && !(await D.Store.comparisonData(key,fingerprint,'page:0:zh')));
   }
   finally { if (c?.root) c.close(false); D.LLM.complete=originalLLM; D.Parser.parsePDF=originalParser; }

@@ -5,9 +5,19 @@ import assert from 'node:assert/strict';
 const scope = vm.createContext({ DeepRead: { bilingual: (zh) => zh } });
 const load = (file) => vm.runInContext(readFileSync(new URL('../addon/content/' + file, import.meta.url), 'utf8'), scope);
 load('lib/retainpdf/rendering/rects.js');
-for (const name of ['services/typography','services/translationLayout','services/continuations','reader/overlay','services/parallelInline','services/parallelVisual','services/parallelFrames','services/parallelPage']) load('scripts/' + name + '.js');
+for (const name of ['services/typography','services/translationLayout','services/parallelSentences','services/continuations','reader/overlay','services/parallelInline','services/parallelVisual','services/parallelFrames','services/parallelPage']) load('scripts/' + name + '.js');
 const D = scope.DeepRead;
 D.ParallelTypeset = { engine: () => scope.RetainPdfRendering };
+{
+  const S = D.ParallelSentences;
+  const text = "See Fig. 3 and Chen et al. (2020) for details. Eq. 2 uses 0.5 as the scale. Data is at https://example.org/site. The link is public.";
+  assert.equal(S.ranges(text).length, 4);
+  const unit = {sentenceRects:[[],[]],modelText:"We use ⟦D0⟧. Errors fall by ⟦D1⟧.",
+    translation:"我们使用⟦D0⟧。误差下降了⟦D1⟧。"};
+  assert.equal(S.translated(unit,"我们使用输入。误差下降了5%。").length,2);
+  assert.equal(S.translated({...unit,translation:"使用⟦D0⟧后，误差下降了⟦D1⟧。"}, "使用输入后，误差下降了5%。"),null);
+  assert.equal(S.translated({...unit,translation:"误差下降了⟦D1⟧。我们使用⟦D0⟧。"}, "误差下降了5%。我们使用输入。"),null);
+}
 const view = [20, 30, 220, 230];
 const frame = { id: 4, type:'text', page_idx:0, text:'Measured on a small sample.', bbox:[100,100,900,150] };
 const opts = { view, items:[frame], chars:[] };
@@ -430,6 +440,10 @@ assert.equal(parts[2][0].text,tail.spans[0].content);
 assert.deepEqual(Array.from(parts[0][0].context),[head.spans[0].content,tail.spans[0].content]);
 const paperRef=D.ParallelPage.plan({...opts,items:[{...frame,type:'ref_text',text:'A. Researcher. A method for estimation.'}]});
 assert.equal(paperRef.length,1); assert.equal(paperRef[0].role,'ref_text'); assert.equal(paperRef[0].marker,'');
+const groupedRefs=D.ParallelPage.plan({...opts,items:[{...frame,type:"list",sub_type:"ref_text",
+  list_items:["A. Researcher (2019) A method for estimation.", "B. Author (2020) A follow-up study."]}]});
+assert.equal(groupedRefs.length,1);
+assert.equal(groupedRefs[0].role,"ref_text","entries outside the small MinerU list bbox must keep the bibliography role");
 assert.ok(D.Typography.bold({fontName:'FJTTTT+CMBX12'}));
 assert.ok(D.Typography.italic({fontName:'ABCDEFG+CMTI10'}));
 assert.ok(D.Typography.monospace({fontName:'ABCDEF+CMTT10'}));
