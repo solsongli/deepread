@@ -3,6 +3,17 @@
     "deepread@lsy-aia.github.io": {
       "updates": [
         {
+          "version": "1.13.6",
+          "update_link": "https://github.com/solsongli/deepread/releases/download/v1.13.6/deepread-1.13.6.xpi",
+          "update_hash": "sha256:1df2b8f8ddae2d54b36fe549192216892abf30dc5484496748ad49f503cf7267",
+          "applications": {
+            "zotero": {
+              "strict_min_version": "7.0",
+              "strict_max_version": "10.9.9"
+            }
+          }
+        },
+        {
           "version": "1.13.5",
           "update_link": "https://github.com/solsongli/deepread/releases/download/v1.13.5/deepread-1.13.5.xpi",
           "update_hash": "sha256:7dc8a5849d8c5795ad694dacc69d71e60b998744600cdc7a5233c9b0238f76f7",
@@ -94,17 +105,6 @@
           "version": "1.12.0",
           "update_link": "https://github.com/solsongli/deepread/releases/download/v1.12.0/deepread-1.12.0.xpi",
           "update_hash": "sha256:4162f1cbe4b8cd6985a2778096ed601fb6cd40e5a871de075acdef54a3385ed7",
-          "applications": {
-            "zotero": {
-              "strict_min_version": "7.0",
-              "strict_max_version": "10.9.9"
-            }
-          }
-        },
-        {
-          "version": "1.11.0",
-          "update_link": "https://github.com/solsongli/deepread/releases/download/v1.11.0/deepread-1.11.0.xpi",
-          "update_hash": "sha256:bf642fcb8bfcfed0fd5d73ca8f8a4a85c8fb0debd376d1781221b923b646769b",
           "applications": {
             "zotero": {
               "strict_min_version": "7.0",
